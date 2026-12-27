@@ -10,7 +10,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from audioviz.audio import AudioFormat, decode_pcm, list_input_devices
 from audioviz.backgrounds import ImageBackground, ImageForeground, SolidBackground
-from audioviz.visualizers import WaveformVisualizer
+from audioviz.config import VisualizationConfig
+from audioviz.presets import PresetStore
+from audioviz.visualizers import VisualizerManager, WaveformVisualizer
 
 
 class AudioDecodingTests(unittest.TestCase):
@@ -129,6 +131,42 @@ class WaveformTests(unittest.TestCase):
 
         self.assertGreater(np.count_nonzero(frame), 0)
         self.assertIs(points, visualizer._points)
+
+    def test_all_visualizer_modes_render_frames(self) -> None:
+        samples = np.sin(
+            np.linspace(0, 32 * np.pi, 2048)
+        ).astype(np.float32) * 12000
+        for mode in ("waveform", "spectrum", "radial", "particles", "combined"):
+            with self.subTest(mode=mode):
+                config = VisualizationConfig(mode=mode, particle_count=20)
+                frame = np.zeros((240, 320, 3), dtype=np.uint8)
+                VisualizerManager(config).render(
+                    frame, samples, sample_width=2, elapsed=1.0
+                )
+                self.assertGreater(np.count_nonzero(frame), 0)
+
+
+class PresetTests(unittest.TestCase):
+    def test_base_preset_preserves_default_foreground_layout(self) -> None:
+        repository = Path(__file__).resolve().parents[1]
+        config = PresetStore(repository / "presets").load("base")
+
+        self.assertEqual(config.mode, "waveform")
+        self.assertEqual(
+            config.foreground_path,
+            repository / "quad_view_transparent.png",
+        )
+        self.assertTrue(config.foreground_visible)
+        self.assertIsNone(config.background_path)
+
+    def test_config_apply_preserves_shared_object(self) -> None:
+        shared = VisualizationConfig()
+        updated = VisualizationConfig(mode="radial", palette="fire")
+
+        shared.apply(updated)
+
+        self.assertEqual(shared.mode, "radial")
+        self.assertEqual(shared.palette, "fire")
 
 
 if __name__ == "__main__":

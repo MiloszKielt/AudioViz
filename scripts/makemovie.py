@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import time
 from pathlib import Path
+from tkinter import TclError
 
 import numpy as np
 
@@ -14,11 +15,15 @@ from audioviz.audio import (
     list_input_devices,
 )
 from audioviz.backgrounds import create_background, create_foreground
+from audioviz.config import PALETTES, VISUALIZER_MODES, VisualizationConfig
+from audioviz.controls import ControlPanel
+from audioviz.presets import DEFAULT_PRESET_NAME, PresetStore
 from audioviz.renderers import WindowRenderer
-from audioviz.visualizers import WaveformVisualizer
+from audioviz.visualizers import VisualizerManager
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FOREGROUND = REPOSITORY_ROOT / "quad_view_transparent.png"
+PRESET_DIRECTORY = REPOSITORY_ROOT / "presets"
 
 
 def positive_int(value: str) -> int:
@@ -59,12 +64,41 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--width", type=positive_int, default=1280)
     parser.add_argument("--height", type=positive_int, default=720)
     parser.add_argument("--chunk-size", type=positive_int, default=2048)
-    parser.add_argument("--line-width", type=positive_int, default=1)
+    parser.add_argument(
+        "--line-width",
+        type=positive_int,
+        help="Waveform thickness in pixels (preset default)",
+    )
     parser.add_argument(
         "--amplitude-gain",
         type=positive_float,
-        default=2.5,
-        help="Vertical waveform amplification (default: 2.5)",
+        help="Vertical waveform amplification (preset default)",
+    )
+    parser.add_argument(
+        "--visualizer",
+        choices=VISUALIZER_MODES,
+        help="Visualization mode (preset default)",
+    )
+    parser.add_argument(
+        "--palette",
+        choices=tuple(PALETTES),
+        help="Color palette (preset default)",
+    )
+    parser.add_argument(
+        "--preset",
+        default=DEFAULT_PRESET_NAME,
+        help="Named JSON preset from the presets directory",
+    )
+    parser.add_argument(
+        "--list-presets",
+        action="store_true",
+        help="List available presets and exit",
+    )
+    parser.add_argument(
+        "--controls",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Open the live control panel (enabled by default)",
     )
     parser.add_argument("--fullscreen", action="store_true")
     parser.add_argument(
@@ -92,24 +126,63 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def apply_cli_overrides(
+    args: argparse.Namespace, config: VisualizationConfig
+) -> None:
+    if args.visualizer is not None:
+        config.mode = args.visualizer
+    if args.palette is not None:
+        config.palette = args.palette
+    if args.amplitude_gain is not None:
+        config.amplitude_gain = args.amplitude_gain
+    if args.line_width is not None:
+        config.line_width = args.line_width
+    if args.background is not None:
+        config.background_path = args.background.resolve()
+    if args.foreground is not None:
+        config.foreground_path = args.foreground.resolve()
+    if args.no_foreground:
+        config.foreground_visible = False
+    config.validate()
+
+
 def run_visualizer(
     args: argparse.Namespace,
+    config: VisualizationConfig,
+    presets: PresetStore,
     source: WaveFileSource | LiveAudioSource | SystemAudioSource,
     playback: AudioPlayer | LiveAudioSource | SystemAudioSource,
 ) -> None:
-    background = create_background(args.background, args.width, args.height)
-    foreground_path = None if args.no_foreground else args.foreground
-    foreground = create_foreground(foreground_path, args.width, args.height)
-    visualizer = WaveformVisualizer(
-        line_width=args.line_width, amplitude_gain=args.amplitude_gain
+    background = create_background(
+        config.background_path if config.background_visible else None,
+        args.width,
+        args.height,
     )
+    foreground_path = (
+        config.foreground_path if config.foreground_visible else None
+    )
+    foreground = create_foreground(foreground_path, args.width, args.height)
+    loaded_background = config.background_path if config.background_visible else None
+    loaded_foreground = foreground_path
+    visualizer = VisualizerManager(config)
     canvas = np.empty((args.height, args.width, 3), dtype=np.uint8)
     samples: np.ndarray | None = None
     renderer: WindowRenderer | None = None
     started_at = time.perf_counter()
     chunks_rendered = 0
+    controls: ControlPanel | None = None
+
+    def load_preset(name: str) -> None:
+        config.apply(presets.load(name))
 
     try:
+        if args.controls:
+            try:
+                controls = ControlPanel(
+                    config, presets, args.preset, load_preset
+                )
+            except TclError as exc:
+                print(f"Control panel unavailable: {exc}")
         renderer = WindowRenderer(fullscreen=args.fullscreen)
         playback.start()
         if args.live:
@@ -137,14 +210,36 @@ def run_visualizer(
                 continue
 
             elapsed = time.perf_counter() - started_at
+            desired_background = (
+                config.background_path if config.background_visible else None
+            )
+            desired_foreground = (
+                config.foreground_path if config.foreground_visible else None
+            )
+            if desired_background != loaded_background:
+                background = create_background(
+                    desired_background, args.width, args.height
+                )
+                loaded_background = desired_background
+            if desired_foreground != loaded_foreground:
+                foreground = create_foreground(
+                    desired_foreground, args.width, args.height
+                )
+                loaded_foreground = desired_foreground
             background.render_into(canvas, elapsed)
-            visualizer.render(canvas, samples, source.format.sample_width)
+            visualizer.render(
+                canvas, samples, source.format.sample_width, elapsed
+            )
             if foreground is not None:
                 foreground.composite_over(canvas, elapsed)
             chunks_rendered += 1
             if not renderer.render(canvas):
                 break
+            if controls is not None and not controls.update():
+                controls = None
     finally:
+        if controls is not None:
+            controls.close()
         if renderer is not None:
             renderer.close()
 
@@ -153,11 +248,16 @@ def run_visualizer(
 
 def main() -> int:
     args = parse_args()
+    presets = PresetStore(PRESET_DIRECTORY)
     if args.duration is not None and args.duration <= 0:
         print("Error: --duration must be greater than zero")
         return 2
 
     try:
+        if args.list_presets:
+            for name in presets.names():
+                print(name)
+            return 0
         if args.list_devices:
             for device in list_input_devices():
                 print(
@@ -165,6 +265,12 @@ def main() -> int:
                     f"({device['max_channels']} ch, {device['sample_rate']} Hz)"
                 )
             return 0
+
+        defaults = VisualizationConfig(
+            foreground_path=DEFAULT_FOREGROUND.resolve()
+        )
+        config = presets.load(args.preset, defaults)
+        apply_cli_overrides(args, config)
 
         live_mode = args.live or args.system_audio
         if live_mode and args.file is not None:
@@ -189,17 +295,17 @@ def main() -> int:
                 with SystemAudioSource(
                     args.chunk_size, args.sample_rate or 48000
                 ) as source:
-                    run_visualizer(args, source, source)
+                    run_visualizer(args, config, presets, source, source)
             else:
                 with LiveAudioSource(
                     args.chunk_size, args.device, args.sample_rate
                 ) as source:
-                    run_visualizer(args, source, source)
+                    run_visualizer(args, config, presets, source, source)
         else:
             with WaveFileSource(args.file, args.chunk_size) as source:
                 player = AudioPlayer(source)
                 try:
-                    run_visualizer(args, source, player)
+                    run_visualizer(args, config, presets, source, player)
                 finally:
                     player.close()
     except (FileNotFoundError, ValueError, OSError, RuntimeError) as exc:
