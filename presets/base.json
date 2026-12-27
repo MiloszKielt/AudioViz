@@ -1,0 +1,19 @@
+{
+  "name": "AudioViz Base",
+  "visualizer": {
+    "mode": "waveform",
+    "palette": "neon",
+    "amplitude_gain": 2.5,
+    "line_width": 1,
+    "smoothing": 0.72,
+    "bar_count": 72,
+    "particle_count": 180,
+    "glow": 0
+  },
+  "layers": {
+    "background_visible": true,
+    "foreground_visible": true,
+    "background": null,
+    "foreground": "../quad_view_transparent.png"
+  }
+}
