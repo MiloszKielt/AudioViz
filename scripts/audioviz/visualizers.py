@@ -5,7 +5,7 @@ import math
 import cv2
 import numpy as np
 
-from .config import PALETTES, VISUALIZER_MODES, VisualizationConfig
+from .config import CUSTOM_PALETTE, PALETTES, VISUALIZER_MODES, VisualizationConfig
 
 
 class Visualizer:
@@ -28,6 +28,9 @@ class WaveformVisualizer(Visualizer):
         amplitude_gain: float = 2.5,
         quiet_threshold_ratio: float = 1 / 16,
         palette: str = "neon",
+        waveform_smoothing: float = 0.15,
+        gradient_start: str = "#FF4500",
+        gradient_end: str = "#FF0078",
     ) -> None:
         # OpenCV line thickness in pixels. Keep this small for a detailed trace.
         self.line_width = line_width
@@ -36,6 +39,10 @@ class WaveformVisualizer(Visualizer):
         # Fraction of signed PCM full scale used to classify samples as quiet.
         self.quiet_threshold_ratio = quiet_threshold_ratio
         self.palette = palette
+        self.gradient_start = gradient_start
+        self.gradient_end = gradient_end
+        self.waveform_smoothing = waveform_smoothing
+        self._smoothed_y: np.ndarray | None = None
         # These arrays are reused so rendering does not allocate per audio chunk.
         self._x_indices: np.ndarray | None = None
         self._points: np.ndarray | None = None
@@ -83,9 +90,20 @@ class WaveformVisualizer(Visualizer):
             return
         # Convert audio amplitude to image Y coordinates. The 0.45 factor keeps
         # 5% of the canvas above and below the maximum waveform excursion.
-        self._points[:, 0, 1] = (
+        target_y = (
             height / 2 - normalized * height * 0.45
-        ).astype(np.int32)
+        )
+        if (
+            self._smoothed_y is None
+            or self._smoothed_y.shape != target_y.shape
+        ):
+            self._smoothed_y = target_y
+        else:
+            self._smoothed_y = (
+                self._smoothed_y * self.waveform_smoothing
+                + target_y * (1.0 - self.waveform_smoothing)
+            )
+        self._points[:, 0, 1] = self._smoothed_y.astype(np.int32)
 
         # quiet_ratio is 0.0 for a loud chunk and 1.0 for a nearly silent chunk.
         # It currently drives a red/blue color response; change the BGR tuple
@@ -93,7 +111,15 @@ class WaveformVisualizer(Visualizer):
         quiet_threshold = full_scale * self.quiet_threshold_ratio
         quiet_ratio = float(np.mean(np.abs(samples) < quiet_threshold))
         # OpenCV uses BGR rather than RGB: tuple values are (blue, green, red).
-        if self.palette in PALETTES:
+        if self.palette == CUSTOM_PALETTE:
+            quiet_color = _hex_to_bgr(self.gradient_start)
+            loud_color = _hex_to_bgr(self.gradient_end)
+            strength = 1.0 - quiet_ratio
+            color = tuple(
+                int(start + (end - start) * strength)
+                for start, end in zip(quiet_color, loud_color)
+            )
+        elif self.palette in PALETTES:
             quiet_color, loud_color = PALETTES[self.palette]
             strength = 1.0 - quiet_ratio
             color = tuple(
@@ -119,12 +145,31 @@ class WaveformVisualizer(Visualizer):
 def _color_for(
     config: VisualizationConfig, strength: float
 ) -> tuple[int, int, int]:
-    quiet, loud = PALETTES[config.palette]
+    if config.palette == CUSTOM_PALETTE:
+        quiet = _hex_to_bgr(config.gradient_start)
+        loud = _hex_to_bgr(config.gradient_end)
+    else:
+        quiet, loud = PALETTES[config.palette]
     strength = min(1.0, max(0.0, strength))
     return tuple(
         int(start + (end - start) * strength)
         for start, end in zip(quiet, loud)
     )
+
+
+def _hex_to_bgr(value: str) -> tuple[int, int, int]:
+    color = value.lstrip("#")
+    if len(color) != 6:
+        raise ValueError(f"invalid color: {value}")
+    try:
+        red, green, blue = (
+            int(color[0:2], 16),
+            int(color[2:4], 16),
+            int(color[4:6], 16),
+        )
+    except ValueError as exc:
+        raise ValueError(f"invalid color: {value}") from exc
+    return blue, green, red
 
 
 def _full_scale(sample_width: int) -> float:
@@ -140,12 +185,20 @@ class SpectrumAnalyzer:
 
     def levels(self, samples: np.ndarray, sample_width: int) -> np.ndarray:
         full_scale = _full_scale(sample_width)
-        centered = samples - np.mean(samples)
-        window = np.hanning(samples.size)
+        windowed_samples = samples
+        if samples.size > self.config.fft_size:
+            windowed_samples = samples[-self.config.fft_size :]
+        elif samples.size < self.config.fft_size:
+            windowed_samples = np.pad(
+                samples, (self.config.fft_size - samples.size, 0)
+            )
+        centered = windowed_samples - np.mean(windowed_samples)
+        window = np.hanning(windowed_samples.size)
         magnitudes = np.abs(np.fft.rfft(centered * window))
-        magnitudes /= samples.size * full_scale
+        magnitudes /= windowed_samples.size * full_scale
+        db_floor = self.config.db_floor
         magnitudes = np.clip(
-            (20 * np.log10(magnitudes + 1e-8) + 72) / 72,
+            (20 * np.log10(magnitudes + 1e-8) - db_floor) / -db_floor,
             0.0,
             1.0,
         )
@@ -198,6 +251,14 @@ class SpectrumVisualizer(Visualizer):
                 _color_for(self.config, level),
                 -1,
             )
+            if self.config.glow > 0:
+                cv2.rectangle(
+                    frame,
+                    (x1, y1),
+                    (min(width - 1, x1 + bar_width), height - 1),
+                    _color_for(self.config, level),
+                    self.config.glow,
+                )
 
 
 class RadialVisualizer(Visualizer):
@@ -215,14 +276,14 @@ class RadialVisualizer(Visualizer):
         levels = self.analyzer.levels(samples, sample_width)
         height, width = frame.shape[:2]
         center = np.array((width / 2, height / 2))
-        base_radius = min(width, height) * 0.2
+        base_radius = min(width, height) * self.config.radial_radius
         for index, level in enumerate(levels):
             angle = index / levels.size * math.tau
             direction = np.array((math.cos(angle), math.sin(angle)))
             start = center + direction * base_radius
             length = (
                 min(width, height)
-                * 0.24
+                * self.config.radial_scale
                 * level
                 * self.config.amplitude_gain
             )
@@ -232,7 +293,7 @@ class RadialVisualizer(Visualizer):
                 tuple(start.astype(np.int32)),
                 tuple(end.astype(np.int32)),
                 _color_for(self.config, level),
-                self.config.line_width,
+                self.config.line_width + self.config.glow,
                 cv2.LINE_AA,
             )
 
@@ -249,17 +310,30 @@ class ParticleVisualizer(Visualizer):
     def _spawn(self, shape: tuple[int, ...], strength: float) -> None:
         height, width = shape[:2]
         available = self.config.particle_count - len(self._particles)
-        count = min(available, max(1, int(18 * strength)))
+        count = min(
+            available,
+            max(1, int(self.config.particle_spawn_count * strength)),
+        )
         center = np.array((width / 2, height / 2), dtype=np.float32)
         for _ in range(count):
             angle = self._rng.uniform(-math.pi, math.pi)
-            speed = self._rng.uniform(35, 150) * strength
+            speed = (
+                self._rng.uniform(0.35, 1.5)
+                * self.config.particle_speed
+                * strength
+            )
             velocity = np.array(
                 (math.cos(angle) * speed, math.sin(angle) * speed)
             )
             self._particles.append(
                 np.array(
-                    [*center, *velocity, self._rng.uniform(0.6, 1.4), 0.0],
+                    [
+                        *center,
+                        *velocity,
+                        self.config.particle_lifetime
+                        * self._rng.uniform(0.75, 1.25),
+                        0.0,
+                    ],
                     dtype=np.float32,
                 )
             )
@@ -278,7 +352,7 @@ class ParticleVisualizer(Visualizer):
         )
         self._energy_average = self._energy_average * 0.94 + energy * 0.06
         beat = (
-            energy > self._energy_average * 1.25
+            energy > self._energy_average * self.config.beat_sensitivity
             and elapsed - self._last_beat > 0.18
         )
         if beat:
@@ -301,7 +375,10 @@ class ParticleVisualizer(Visualizer):
                 cv2.circle(
                     frame,
                     (x, y),
-                    max(1, int(3 * life)),
+                    max(
+                        1,
+                        int((self.config.particle_size + self.config.glow) * life),
+                    ),
                     _color_for(self.config, 1.0 - life),
                     -1,
                     cv2.LINE_AA,
@@ -327,13 +404,18 @@ class VisualizerManager(Visualizer):
         sample_width: int,
         elapsed: float,
     ) -> None:
+        waveform_samples = samples[-self.config.fft_size :]
         if self.config.glow > 0:
             self.waveform.line_width = (
                 self.config.line_width + self.config.glow * 2
             )
-            self.waveform.render(frame, samples, sample_width, elapsed)
+            self.waveform.render(
+                frame, waveform_samples, sample_width, elapsed
+            )
         self.waveform.line_width = self.config.line_width
-        self.waveform.render(frame, samples, sample_width, elapsed)
+        self.waveform.render(
+            frame, waveform_samples, sample_width, elapsed
+        )
 
     def render(
         self,
@@ -345,6 +427,9 @@ class VisualizerManager(Visualizer):
         self.waveform.amplitude_gain = self.config.amplitude_gain
         self.waveform.line_width = self.config.line_width
         self.waveform.palette = self.config.palette
+        self.waveform.gradient_start = self.config.gradient_start
+        self.waveform.gradient_end = self.config.gradient_end
+        self.waveform.waveform_smoothing = self.config.waveform_smoothing
         self.waveform.quiet_threshold_ratio = 1 / 16
         if self.config.mode == "waveform":
             self._render_waveform(frame, samples, sample_width, elapsed)

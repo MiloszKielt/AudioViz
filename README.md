@@ -134,6 +134,24 @@ The live control panel changes mode, palette, gain, line width, smoothing,
 spectrum-bar count, particle limit, glow, and layer visibility without restarting
 the audio source.
 
+The panel now groups controls by the selected mode:
+
+- **Common:** amplitude, glow, built-in/custom palette, gradient endpoints.
+- **Waveform:** line width, analysis-window/FFT size, waveform smoothing.
+- **Spectrum:** FFT size, bar count, smoothing, logarithmic dB floor.
+- **Radial:** line width, FFT size, bar count, smoothing, base radius, and
+  radial extension scale.
+- **Particles:** particle limit, speed, lifetime, radius, beat threshold, and
+  particles spawned per detected beat.
+
+Every slider also has an editable numeric field. The gradient endpoints can be
+typed as `#RRGGBB` values or selected with the native color picker. Choose
+`custom` in the palette list to use them.
+
+Use **Reset** to restore values from the currently loaded preset. **Save as...**
+creates a new JSON file in `presets/`; the new preset immediately appears in the
+preset selector and can be selected from later sessions.
+
 ## Presets
 
 Presets are JSON files in `presets/`. List and select them with:
@@ -156,11 +174,23 @@ Supported preset structure:
   "visualizer": {
     "mode": "radial",
     "palette": "cyan-magenta",
+    "gradient_start": "#14C8FF",
+    "gradient_end": "#FF14C8",
     "amplitude_gain": 3.0,
     "line_width": 2,
+    "fft_size": 4096,
+    "waveform_smoothing": 0.2,
     "smoothing": 0.8,
     "bar_count": 96,
+    "db_floor": -72.0,
+    "radial_radius": 0.2,
+    "radial_scale": 0.24,
     "particle_count": 240,
+    "particle_speed": 100.0,
+    "particle_lifetime": 1.0,
+    "particle_size": 3,
+    "beat_sensitivity": 1.25,
+    "particle_spawn_count": 18,
     "glow": 2
   },
   "layers": {

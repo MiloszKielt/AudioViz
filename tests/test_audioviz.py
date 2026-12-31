@@ -12,7 +12,7 @@ from audioviz.audio import AudioFormat, decode_pcm, list_input_devices
 from audioviz.backgrounds import ImageBackground, ImageForeground, SolidBackground
 from audioviz.config import VisualizationConfig
 from audioviz.presets import PresetStore
-from audioviz.visualizers import VisualizerManager, WaveformVisualizer
+from audioviz.visualizers import VisualizerManager, WaveformVisualizer, _color_for
 
 
 class AudioDecodingTests(unittest.TestCase):
@@ -167,6 +167,41 @@ class PresetTests(unittest.TestCase):
 
         self.assertEqual(shared.mode, "radial")
         self.assertEqual(shared.palette, "fire")
+
+    def test_custom_preset_round_trips_all_mode_parameters(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            store = PresetStore(directory)
+            config = VisualizationConfig(
+                mode="particles",
+                palette="custom",
+                gradient_start="#123456",
+                gradient_end="#ABCDEF",
+                fft_size=4096,
+                particle_speed=175,
+                particle_lifetime=2.5,
+                beat_sensitivity=1.8,
+            )
+
+            store.save("custom-scene", config)
+            loaded = store.load("custom-scene")
+
+            self.assertEqual(loaded.mode, "particles")
+            self.assertEqual(loaded.palette, "custom")
+            self.assertEqual(loaded.gradient_start, "#123456")
+            self.assertEqual(loaded.fft_size, 4096)
+            self.assertEqual(loaded.particle_speed, 175)
+            self.assertEqual(loaded.particle_lifetime, 2.5)
+            self.assertEqual(loaded.beat_sensitivity, 1.8)
+
+    def test_custom_gradient_interpolates_in_bgr(self) -> None:
+        config = VisualizationConfig(
+            palette="custom",
+            gradient_start="#FF0000",
+            gradient_end="#0000FF",
+        )
+
+        self.assertEqual(_color_for(config, 0.0), (0, 0, 255))
+        self.assertEqual(_color_for(config, 1.0), (255, 0, 0))
 
 
 if __name__ == "__main__":
