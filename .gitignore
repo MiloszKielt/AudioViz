@@ -9,6 +9,7 @@
 *.jpg
 *.svg
 *.txt
+media/
 venv/
 virtualenv/
 __pycache__/

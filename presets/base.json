@@ -1,0 +1,31 @@
+{
+  "name": "AudioViz Base",
+  "visualizer": {
+    "mode": "waveform",
+    "palette": "neon",
+    "gradient_start": "#FF4500",
+    "gradient_end": "#FF0078",
+    "amplitude_gain": 2.5,
+    "line_width": 1,
+    "fft_size": 2048,
+    "waveform_smoothing": 0.15,
+    "smoothing": 0.72,
+    "bar_count": 72,
+    "db_floor": -72.0,
+    "radial_radius": 0.2,
+    "radial_scale": 0.24,
+    "particle_count": 180,
+    "particle_speed": 100.0,
+    "particle_lifetime": 1.0,
+    "particle_size": 3,
+    "beat_sensitivity": 1.25,
+    "particle_spawn_count": 18,
+    "glow": 0
+  },
+  "layers": {
+    "background_visible": true,
+    "foreground_visible": true,
+    "background": null,
+    "foreground": "../quad_view_transparent.png"
+  }
+}
